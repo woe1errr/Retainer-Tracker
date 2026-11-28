@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-title" content="Retainer">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" type="image/png" href="icon-512.png">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0f766e">
+<title>Retainer Tracker</title>
+<style>
+  :root { --bg:#f4f7f6; --card:#fff; --text:#17211f; --muted:#5d6b68; --accent:#0f766e; --on-accent:#fff; --track:#dde7e5; --danger:#b42318; --line:#e2e9e7; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#101615; --card:#19211f; --text:#eaf1ef; --muted:#9aaba7; --accent:#2dd4bf; --on-accent:#05201c; --track:#2b3835; --danger:#ff8a80; --line:#2b3835; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  main { max-width:480px; margin:0 auto; padding:calc(20px + env(safe-area-inset-top)) 16px calc(40px + env(safe-area-inset-bottom)); }
+  h1 { font-size:1.35rem; margin:0 0 16px; text-align:center; }
+  h2 { font-size:1rem; margin:0 0 12px; }
+  section { background:var(--card); border-radius:16px; padding:20px; margin-bottom:14px; }
+  .today { text-align:center; }
+  .muted { color:var(--muted); font-size:.9rem; margin:0; }
+  #total { font-size:3.2rem; font-weight:700; font-variant-numeric:tabular-nums; margin:4px 0; }
+  .bar { height:10px; background:var(--track); border-radius:99px; overflow:hidden; margin:12px 0 8px; }
+  .bar div { height:100%; width:0; background:var(--accent); }
+  button, input { font:inherit; }
+  button { cursor:pointer; border:1px solid var(--line); background:transparent; color:var(--text); border-radius:10px; padding:10px 14px; }
+  button.primary { background:var(--accent); color:var(--on-accent); border-color:var(--accent); font-weight:600; }
+  #toggle { width:100%; padding:18px; font-size:1.15rem; margin-top:16px; border-radius:14px; }
+  #toggle.on { background:transparent; color:var(--accent); border-width:2px; }
+  input { width:100%; min-width:0; padding:9px 10px; border-radius:10px; border:1px solid var(--line); background:var(--bg); color:var(--text); }
+  label { display:block; font-size:.9rem; color:var(--muted); margin-bottom:10px; }
+  label input { margin-top:4px; }
+  ul { list-style:none; margin:0; padding:0; }
+  li { display:flex; justify-content:space-between; align-items:center; gap:10px; padding:10px 0; border-top:1px solid var(--line); }
+  li:first-child { border-top:0; }
+  .delete { color:var(--danger); padding:4px 10px; font-size:.85rem; }
+  .day { display:block; }
+  .day .row { display:flex; justify-content:space-between; gap:10px; }
+  .day .bar { height:6px; margin:6px 0 0; }
+  .buttons { display:flex; gap:8px; flex-wrap:wrap; }
+  summary { cursor:pointer; font-weight:600; }
+  details[open] summary { margin-bottom:12px; }
+  #warning, .over { color:var(--danger); }
+  #warning { text-align:center; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Retainer Tracker</h1>
+  <p id="warning" role="alert" hidden></p>
+
+  <section class="today">
+    <p class="muted" id="date"></p>
+    <div id="total">0h 00m 00s</div>
+    <div class="bar"><div id="progress"></div></div>
+    <p class="muted" id="remaining"></p>
+    <button id="toggle" class="on">Take retainer out</button>
+    <p class="muted" id="status" style="margin-top:10px"></p>
+    <p class="muted" id="outTotal"></p>
+  </section>
+
+  <section>
+    <h2>Today's breaks (retainer out)</h2>
+    <ul id="breaks"></ul>
+  </section>
+
+  <section>
+    <h2>History</h2>
+    <ul id="history"></ul>
+    <button type="button" id="more" style="width:100%;margin-top:12px" hidden>Show older days</button>
+  </section>
+
+  <section>
+    <details>
+      <summary>Add a missed break</summary>
+      <form id="addForm">
+        <label>Taken out<input type="datetime-local" id="addStart" required></label>
+        <label>Put back in<input type="datetime-local" id="addEnd" required></label>
+        <button class="primary" type="submit">Add break</button>
+      </form>
+    </details>
+  </section>
+
+  <section>
+    <details>
+      <summary>Settings and backup</summary>
+      <label>Daily goal (hours)<input type="number" id="goal" min="1" max="24" step="0.5" inputmode="decimal"></label>
+      <p class="muted" style="margin-bottom:12px">Your records are saved only on this device, in this browser or Home Screen app. Nothing is uploaded. Export a backup now and then to keep them safe.</p>
+      <div class="buttons">
+        <button type="button" id="export">Export backup</button>
+        <button type="button" id="importButton">Import backup</button>
+        <input type="file" id="importFile" accept=".json,application/json" hidden>
+      </div>
+    </details>
+  </section>
+</main>
+
+<script>
+(function () {
+  "use strict";
+  var KEY = "retainer-tracker-v2";
+  var $ = function (id) { return document.getElementById(id); };
+  var shownDays = 7;
+
+  // The retainer counts as worn unless a break says otherwise.
+  // since: midnight of the first day of use. A break is {start: ms, end: ms or null};
+  // null means the retainer is out now. No break lasts past midnight.
+  function dayStart(offset, time) {
+    var d = new Date(time);
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate() + offset).getTime();
+  }
+
+  function fresh() { return { version: 2, since: dayStart(0, Date.now()), goal: 22, breaks: [] }; }
+
+  function clean(data) {
+    var out = fresh();
+    if (!data || typeof data !== "object") return out;
+    if (Number.isFinite(data.since) && data.since <= Date.now()) out.since = data.since;
+    if (data.goal >= 1 && data.goal <= 24) out.goal = Number(data.goal);
+    (Array.isArray(data.breaks) ? data.breaks : []).forEach(function (b) {
+      if (!b || !Number.isFinite(b.start)) return;
+      if (b.end === null || (Number.isFinite(b.end) && b.end > b.start)) out.breaks.push({ start: b.start, end: b.end });
+    });
+    out.breaks.sort(function (a, b) { return a.start - b.start; });
+    return out;
+  }
+
+  function load() {
+    try {
+      var text = localStorage.getItem(KEY);
+      if (text) return clean(JSON.parse(text));
+    } catch (e) {}
+    return null;
+  }
+
+  function save() {
+    try { localStorage.setItem(KEY, JSON.stringify(state)); $("warning").hidden = true; }
+    catch (e) {
+      $("warning").textContent = "This browser is blocking storage, so your records will be lost when you close the page.";
+      $("warning").hidden = false;
+    }
+  }
+
+  var state = load();
+  if (!state) { state = fresh(); save(); }
+
+  // At 00:00 a new day starts as "wearing", so close any break left open from an earlier day.
+  function settle() {
+    var now = Date.now(), changed = false;
+    state.breaks.forEach(function (b) {
+      var midnight = dayStart(1, b.start);
+      if (b.end === null && now >= midnight) { b.end = midnight; changed = true; }
+    });
+    if (changed) save();
+    return changed;
+  }
+
+  function openBreak() { return state.breaks.find(function (b) { return b.end === null; }); }
+
+  // Time out between from and to. Overlapping breaks are only counted once.
+  function timeOut(from, to, now) {
+    var total = 0, covered = from;
+    state.breaks.forEach(function (b) {
+      var a = Math.max(b.start, covered);
+      var z = Math.min(b.end === null ? now : b.end, to);
+      if (z > a) { total += z - a; covered = z; }
+    });
+    return total;
+  }
+
+  // Figures for one day, counted up to now if the day is today.
+  function dayFigures(offset, now) {
+    var from = dayStart(offset, now), to = Math.max(from, Math.min(dayStart(offset + 1, now), now));
+    var out = timeOut(from, to, now);
+    return { from: from, worn: to - from - out, out: out };
+  }
+
+  function duration(ms, seconds) {
+    var t = Math.floor(ms / 1000);
+    var text = Math.floor(t / 3600) + "h " + String(Math.floor(t / 60) % 60).padStart(2, "0") + "m";
+    return seconds ? text + " " + String(t % 60).padStart(2, "0") + "s" : text;
+  }
+
+  function time(ms) { return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }); }
+  function shortDate(ms) { return new Date(ms).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }); }
+
+  function el(tag, text, className) {
+    var node = document.createElement(tag);
+    if (text) node.textContent = text;
+    if (className) node.className = className;
+    return node;
+  }
+
+  function renderClock() {
+    var now = Date.now(), today = dayFigures(0, now), open = openBreak();
+    var goal = state.goal * 3600000, allowed = 86400000 - goal;
+    $("date").textContent = "Worn today, " + shortDate(now);
+    $("total").textContent = duration(today.worn, true);
+    $("progress").style.width = Math.min(100, today.worn / goal * 100) + "%";
+    $("remaining").textContent = today.worn >= goal
+      ? "Goal of " + state.goal + "h reached"
+      : duration(goal - today.worn + 59999) + " to go of " + state.goal + "h";
+    $("toggle").textContent = open ? "Put retainer back in" : "Take retainer out";
+    $("toggle").className = open ? "primary" : "on";
+    var since = state.breaks.reduce(function (latest, b) {
+      return b.end !== null && b.end <= now ? Math.max(latest, b.end) : latest;
+    }, today.from);
+    $("status").textContent = open ? "Out since " + time(open.start) : "Wearing since " + time(since);
+    $("outTotal").textContent = "Out today: " + duration(today.out) + " (your goal allows " + duration(allowed) + ")";
+    $("outTotal").className = today.out > allowed ? "over" : "muted";
+  }
+
+  function renderLists() {
+    var now = Date.now(), from = dayStart(0, now), to = dayStart(1, now);
+    var list = $("breaks");
+    list.textContent = "";
+    state.breaks.filter(function (b) { return b.start < to && (b.end === null || b.end > from); })
+      .reverse().forEach(function (b) {
+        var li = el("li");
+        li.appendChild(el("span", time(b.start) + " – " + (b.end === null ? "now" : time(b.end))));
+        var button = el("button", "Delete", "delete");
+        button.type = "button";
+        button.onclick = function () {
+          if (!confirm("Delete this break? The time will count as worn.")) return;
+          // Match by start time: the data may have changed while the question was open.
+          var i = state.breaks.findIndex(function (x) { return x.start === b.start; });
+          if (i > -1) state.breaks.splice(i, 1);
+          update();
+        };
+        li.appendChild(button);
+        list.appendChild(li);
+      });
+    if (!list.children.length) list.appendChild(el("li", "No breaks today.", "muted"));
+
+    var history = $("history");
+    history.textContent = "";
+    var i = 0;
+    for (; i > -shownDays && dayStart(i, now) >= dayStart(0, state.since); i--) {
+      var day = dayFigures(i, now), goal = state.goal * 3600000;
+      var li = el("li", "", "day"), row = el("div", "", "row"), bar = el("div", "", "bar"), fill = el("div");
+      row.appendChild(el("span", i === 0 ? "Today" : shortDate(day.from)));
+      row.appendChild(el("span", duration(day.worn) + (day.worn >= goal ? " ✓" : "")));
+      fill.style.width = Math.min(100, day.worn / goal * 100) + "%";
+      bar.appendChild(fill);
+      li.appendChild(row);
+      li.appendChild(bar);
+      history.appendChild(li);
+    }
+    $("more").hidden = dayStart(i, now) < dayStart(0, state.since);
+  }
+  $("more").onclick = function () { shownDays += 30; renderLists(); };
+
+  function render() { settle(); renderClock(); renderLists(); }
+  function update() { state = clean(state); save(); render(); }
+
+  $("toggle").onclick = function () {
+    // If midnight has just passed, show the new day first instead of acting on the old button.
+    if (settle()) return render();
+    var open = openBreak(), now = Date.now();
+    if (!open) state.breaks.push({ start: now, end: null });
+    else open.end = Math.max(now, open.start + 1);
+    update();
+  };
+
+  $("addForm").onsubmit = function (event) {
+    event.preventDefault();
+    var start = new Date($("addStart").value).getTime(), end = new Date($("addEnd").value).getTime(), now = Date.now();
+    if (!(end > start)) return alert("The put-back time must be after the taken-out time.");
+    if (end > now) return alert("A missed break can't end in the future.");
+    if (start < state.since) return alert("Tracking began on " + shortDate(state.since) + ". Choose a time from then on.");
+    if (state.breaks.some(function (b) { return start < (b.end === null ? now : b.end) && end > b.start; }))
+      return alert("This overlaps a break you already recorded.");
+    // A break that crosses midnight is saved as one piece per day.
+    for (var a = start; a < end; a = dayStart(1, a)) state.breaks.push({ start: a, end: Math.min(end, dayStart(1, a)) });
+    event.target.reset();
+    update();
+    alert("Break added.");
+  };
+
+  $("goal").value = state.goal;
+  $("goal").onchange = function () {
+    var value = Number(this.value);
+    if (value >= 1 && value <= 24) { state.goal = value; update(); }
+    else this.value = state.goal;
+  };
+
+  $("export").onclick = function () {
+    var text = JSON.stringify(state, null, 2), name = "retainer-backup.json";
+    // On iPhone the share sheet ("Save to Files") works better than a download.
+    if (navigator.canShare && window.File) {
+      var file = new File([text], name, { type: "application/json" });
+      if (navigator.canShare({ files: [file] })) {
+        navigator.share({ files: [file] }).catch(function (e) { if (e.name !== "AbortError") download(); });
+        return;
+      }
+    }
+    download();
+    function download() {
+      var link = el("a");
+      link.href = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+      link.download = name;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(function () { URL.revokeObjectURL(link.href); }, 1000);
+    }
+  };
+
+  $("importButton").onclick = function () { $("importFile").click(); };
+  $("importFile").onchange = function () {
+    var input = this, file = input.files[0];
+    if (!file) return;
+    var reader = new FileReader();
+    reader.onload = function () {
+      try {
+        var data = JSON.parse(reader.result);
+        if (!data || data.version !== 2 || !Array.isArray(data.breaks)) throw new Error("not a backup");
+        if (confirm("Replace your current records with this backup?")) {
+          state = clean(data);
+          $("goal").value = state.goal;
+          update();
+        }
+      } catch (e) { alert("That file isn't a backup from this version of the tracker."); }
+      input.value = "";
+    };
+    reader.readAsText(file);
+  };
+
+  // Keep several open tabs in step, and refresh after the phone wakes up.
+  function reload() { state = load() || state; $("goal").value = state.goal; render(); }
+  window.addEventListener("storage", function (e) { if (e.key === KEY) reload(); });
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) reload(); });
+
+  var ticks = 0, today = dayStart(0, Date.now());
+  setInterval(function () {
+    var date = dayStart(0, Date.now()), changed = settle() || date !== today;
+    today = date;
+    if (changed || ++ticks % 30 === 0) renderLists();
+    renderClock();
+  }, 1000);
+
+  render();
+})();
+</script>
+</body>
+</html>
